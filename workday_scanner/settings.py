@@ -24,7 +24,9 @@ USER_AGENT = (
 class Settings:
     concurrency: int = 5          # domains (or companies, when pulling jobs) processed at once
     rate_per_host: float = 2.0    # max requests per second to any single company website host
-    workday_rate: float = 1.0     # max requests per second per Workday data centre (wd1, wd5, ...)
+    workday_rate: float = 0.25    # max requests per second per Workday data centre (wd1, wd5, ...)
+    pause_on_check_s: float = 900.0  # pause after a Workday security check before continuing
+    max_pauses: int = 3           # pauses per data centre per run before giving up on it
     timeout: float = 15.0         # seconds per HTTP request
     browser_fallback: bool = True
     browser_concurrency: int = 2

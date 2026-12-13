@@ -78,7 +78,7 @@ async def test_engine_scan_end_to_end(tmp_path):
     not_found_everywhere()
     st = Store(tmp_path / "t.db")
     progress = []
-    eng = Engine(st, Settings(browser_fallback=False, rate_per_host=0))
+    eng = Engine(st, Settings(browser_fallback=False, rate_per_host=0, workday_rate=0))
     eng.cb.progress = lambda d, n: progress.append((d, n))
     await eng.scan(["acme.com", "gone.com"])
     rows = st.scan_rows(["acme.com", "gone.com"])
@@ -115,7 +115,7 @@ async def test_security_check_marks_unverified_and_retryable(tmp_path):
         return_value=httpx.Response(403, headers={"cf-mitigated": "challenge"}))
     not_found_everywhere()
     st = Store(tmp_path / "t.db")
-    eng = Engine(st, Settings(browser_fallback=False, rate_per_host=0, workday_rate=0))
+    eng = Engine(st, Settings(browser_fallback=False, rate_per_host=0, workday_rate=0, max_pauses=0))
     await eng.scan(["acme.com"])
     (row,) = st.scan_rows(["acme.com"])
     assert row["found"] == "yes (unverified)" and row["tenant"] == "acme" and row["site"] == "External"

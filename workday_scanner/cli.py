@@ -24,7 +24,7 @@ def main(argv=None) -> int:
     ap.add_argument("--db", default=str(default_db_path()))
     ap.add_argument("-c", "--concurrency", type=int, default=5)
     ap.add_argument("--rate", type=float, default=2.0, help="requests/sec per company website")
-    ap.add_argument("--workday-rate", type=float, default=1.0, help="requests/sec per Workday data centre")
+    ap.add_argument("--workday-rate", type=float, default=0.25, help="requests/sec per Workday data centre")
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("scan")
     s.add_argument("input", help="TXT/CSV file, or '-' for stdin")

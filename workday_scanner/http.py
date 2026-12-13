@@ -6,6 +6,7 @@ import asyncio
 import random
 import re
 import time
+from typing import Callable
 from urllib.parse import urlsplit
 
 import httpx
@@ -51,7 +52,8 @@ class HttpError(Exception):
     pass
 
 
-BOT_CHALLENGE = "Workday security check: couldn't verify. Use Retry failed later."
+BOT_CHALLENGE = ("Workday security check kept appearing after pausing; stopped contacting it for this run. "
+                 "Use Retry failed / Pull again later.")
 
 
 def is_bot_challenge(resp: httpx.Response) -> bool:
@@ -70,14 +72,26 @@ def limiter_key(url: str) -> str:
 
 
 class RateLimiter:
-    """Spaces requests to the same key (host, or Workday data centre) at least 1/rate seconds apart,
-    and honours cool-downs after a 429."""
+    """Spaces requests to the same key (host, or Workday data centre) at least 1/rate seconds apart.
 
-    def __init__(self, rate_per_host: float, workday_rate: float | None = None):
+    If Workday shows its security check, that data centre is paused for `pause_s` seconds, then
+    resumes at half the previous speed. After `max_pauses` pauses it is left alone for the run."""
+
+    def __init__(self, rate_per_host: float, workday_rate: float | None = None, *,
+                 pause_s: float = 900.0, max_pauses: int = 3,
+                 on_pause: Callable[[str, float], None] | None = None,
+                 should_stop: Callable[[], bool] | None = None):
         self.interval = 1.0 / rate_per_host if rate_per_host > 0 else 0.0
         wr = rate_per_host if workday_rate is None else workday_rate
         self.workday_interval = 1.0 / wr if wr > 0 else 0.0
+        self.pause_s = pause_s
+        self.max_pauses = max_pauses
+        self.on_pause = on_pause or (lambda key, seconds: None)
+        self.should_stop = should_stop or (lambda: False)
         self._next: dict[str, float] = {}
+        self._pause_until: dict[str, float] = {}
+        self._pauses: dict[str, int] = {}
+        self._slowdown: dict[str, float] = {}
         self._blocked: dict[str, str] = {}
         self._lock = asyncio.Lock()
 
@@ -95,22 +109,45 @@ class RateLimiter:
         if key.startswith("workday:"):
             # small jitter so requests don't arrive on a perfectly regular beat
             step = self.workday_interval * (1 + random.random() * 0.3) if self.workday_interval else 0.0
+            step *= self._slowdown.get(key, 1.0)
         else:
             step = self.interval
         async with self._lock:
             now = time.monotonic()
-            slot = max(now, self._next.get(key, 0.0))
+            slot = max(now, self._next.get(key, 0.0), self._pause_until.get(key, 0.0))
             self._next[key] = slot + step
-        delay = slot - now
-        if delay > 0:
-            await asyncio.sleep(delay)
+        # Sleep in short steps so Stop works and a pause that starts meanwhile is respected.
+        while True:
+            if self.should_stop():
+                raise HttpError("stopped")
+            if key in self._blocked:
+                raise HttpError(self._blocked[key])
+            target = max(slot, self._pause_until.get(key, 0.0))
+            now = time.monotonic()
+            if now >= target:
+                return
+            await asyncio.sleep(min(1.0, target - now))
+
+    def challenged(self, url: str) -> bool:
+        """Record a security check. True = pause and retry later; False = give up on this key."""
+        key = limiter_key(url)
+        now = time.monotonic()
+        if now < self._pause_until.get(key, 0.0):
+            return True  # already pausing (other requests in flight hit it too)
+        n = self._pauses.get(key, 0) + 1
+        if n > self.max_pauses:
+            self.block(url, BOT_CHALLENGE)
+            return False
+        self._pauses[key] = n
+        self._pause_until[key] = now + self.pause_s
+        self._slowdown[key] = self._slowdown.get(key, 1.0) * 2
+        self.on_pause(key, self.pause_s)
+        return True
 
     def penalize(self, url: str, seconds: float) -> None:
         key = limiter_key(url)
         until = time.monotonic() + seconds
         self._next[key] = max(self._next.get(key, 0.0), until)
-
-
 
 
 async def request(
@@ -133,8 +170,9 @@ async def request(
                 raise HttpError(describe_exception(e)) from e
         else:
             if is_bot_challenge(resp):
-                # Not a rate limit: retrying only makes it worse. Back off from this data centre for the run.
-                limiter.block(url, BOT_CHALLENGE)
+                # Back off from this data centre: pause (no requests at all), then retry more slowly.
+                if limiter.challenged(url):
+                    continue
                 raise HttpError(BOT_CHALLENGE)
             if resp.status_code != 429 and resp.status_code < 500 or attempt >= retries:
                 return resp

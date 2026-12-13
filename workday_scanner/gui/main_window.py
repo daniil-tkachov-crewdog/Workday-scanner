@@ -63,7 +63,7 @@ def load_settings() -> Settings:
     return Settings(
         concurrency=int(q.value("concurrency", d.concurrency)),
         rate_per_host=float(q.value("rate_per_host", d.rate_per_host)),
-        workday_rate=float(q.value("workday_rate", d.workday_rate)),
+        workday_rate=float(q.value("workday_rate_v2", d.workday_rate)),
         timeout=float(q.value("timeout", d.timeout)),
         browser_fallback=str(q.value("browser_fallback", d.browser_fallback)).lower() in ("true", "1"),
     )
@@ -73,7 +73,7 @@ def save_settings(s: Settings) -> None:
     q = QSettings("WorkdayScanner", "WorkdayScanner")
     q.setValue("concurrency", s.concurrency)
     q.setValue("rate_per_host", s.rate_per_host)
-    q.setValue("workday_rate", s.workday_rate)
+    q.setValue("workday_rate_v2", s.workday_rate)
     q.setValue("timeout", s.timeout)
     q.setValue("browser_fallback", s.browser_fallback)
 
@@ -85,7 +85,9 @@ class SettingsDialog(QDialog):
         f = QFormLayout(self)
         self.conc = QSpinBox(minimum=1, maximum=50, value=s.concurrency)
         self.rate = QDoubleSpinBox(minimum=0.1, maximum=20, singleStep=0.5, value=s.rate_per_host, decimals=1)
-        self.wd_rate = QDoubleSpinBox(minimum=0.1, maximum=5, singleStep=0.1, value=s.workday_rate, decimals=1)
+        self.wd_rate = QDoubleSpinBox(minimum=0.05, maximum=2, singleStep=0.05, value=s.workday_rate, decimals=2)
+        self.wd_rate.setToolTip("Default 0.25 = one request every 4 s. Higher is faster but Workday may "
+                                "show its security check, which makes the app pause for 15 minutes.")
         self.timeout = QSpinBox(minimum=5, maximum=120, value=int(s.timeout))
         self.browser = QCheckBox("Use headless browser when plain HTML finds nothing")
         self.browser.setChecked(s.browser_fallback)

@@ -18,7 +18,7 @@ TEST_SITES = [
 async def run_diagnose(settings: Settings | None = None) -> list[tuple[str, str]]:
     """Returns [(site label, 'OK (n jobs)' | 'BLOCKED (security check)' | 'ERROR: ...')]."""
     settings = settings or Settings()
-    limiter = RateLimiter(settings.rate_per_host, settings.workday_rate)
+    limiter = RateLimiter(settings.rate_per_host, settings.workday_rate, max_pauses=0)  # report, don't wait
     out = []
     async with workday_client(settings) as client:
         for s in TEST_SITES:

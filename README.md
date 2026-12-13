@@ -32,7 +32,8 @@ python -m pytest -q
 ## Settings
 
 - **Concurrency**: domains, or companies when pulling, processed at once. Default 5.
-- **Requests/sec per host**: default 2. Workday throttles **per data centre** (all tenants on `wd5` share one budget), so the limiter keys Workday hosts by `wdN`. After an HTTP 429, that data centre cools down (20 s, 40 s, … up to 5 min) before retrying.
+- **Requests/sec per company website**: default 2.
+- **Requests/sec per Workday data centre**: default 0.25. Workday limits per data centre (all tenants on `wd5` share one budget).
 - **Timeout**: 15 s per request.
 - **Browser fallback**: on/off.
 
@@ -40,5 +41,5 @@ python -m pytest -q
 
 - Workday's listing API reports at most 2000 jobs and wraps around past offset 2000. For larger sites the listing is split by facets (job category, location, …) and merged, so all jobs are pulled.
 - Some companies (e.g. Walmart, HP) put a custom careers front-end in front of Workday and link to Workday only from individual job pages. These are reported as "not found".
-- **Workday security check.** Workday sits behind Cloudflare, which shows a "security check" to clients that send many requests quickly (seen after ~20 requests in ~20 s from one IP). The app identifies itself honestly, paces Workday requests per data centre (Settings → *Requests/sec per Workday data centre*), and never tries to get around the check. If it happens: domains show **yes (unverified)** with the Workday site still filled in, unfetched job details are retried on the next pull, and *Retry failed* re-checks them. *Settings → Test Workday connection* (or `python -m workday_scanner.cli diagnose`) tells you if your network is currently being challenged.
+- **Workday security check.** Workday sits behind Cloudflare, which shows a "security check" to clients that send many requests quickly (seen at ~1 request/s). The app therefore talks to Workday slowly by default: **1 request every 4 s per data centre** (Settings → *Requests/sec per Workday data centre*). Scans stay quick (one request per company); full job pulls take ~35 min per 500 jobs and run unattended. If a check still appears, the app stops contacting that data centre for 15 minutes, then continues where it left off at half speed (up to 3 times per run). It never tries to get around the check. *Settings → Test Workday connection* (or `python -m workday_scanner.cli diagnose`) shows whether your network is currently being challenged.
 - Building the Windows installer needs Windows. The GitHub Actions workflow `.github/workflows/build-windows.yml` runs the tests, PyInstaller and Inno Setup on every push.

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
+from datetime import datetime, timedelta
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -73,6 +75,15 @@ class Engine:
     control: Control = field(default_factory=Control)
     cb: Callbacks = field(default_factory=Callbacks)
 
+    def _limiter(self) -> RateLimiter:
+        def on_pause(key: str, seconds: float):
+            until = (datetime.now() + timedelta(seconds=seconds)).strftime("%H:%M")
+            self.cb.log(f"Workday ({key.split(':')[-1]}) asked to slow down. Pausing requests to it until "
+                        f"{until}, then continuing at half speed. You can leave the app running.")
+        return RateLimiter(self.settings.rate_per_host, self.settings.workday_rate,
+                           pause_s=self.settings.pause_on_check_s, max_pauses=self.settings.max_pauses,
+                           on_pause=on_pause, should_stop=lambda: self.control.stopped)
+
     # ---------------- scanning ----------------
     async def scan(self, domains: list[str], recheck: bool = False) -> None:
         statuses = self.store.statuses()
@@ -85,7 +96,7 @@ class Engine:
         self.cb.progress(done, total)
         if not todo:
             return
-        limiter = RateLimiter(self.settings.rate_per_host, self.settings.workday_rate)
+        limiter = self._limiter()
         browser = BrowserFallback(self.settings) if self.settings.browser_fallback else None
         sem = asyncio.Semaphore(max(1, self.settings.concurrency))
         async with make_client(self.settings) as client, workday_client(self.settings) as wd_client:
@@ -177,7 +188,7 @@ class Engine:
             self.cb.progress(sum(v[0] for v in work.values()), sum(v[1] for v in work.values()))
 
         report()
-        limiter = RateLimiter(self.settings.rate_per_host, self.settings.workday_rate)
+        limiter = self._limiter()
         sem = asyncio.Semaphore(max(1, self.settings.concurrency))
         async with workday_client(self.settings) as client:
 
