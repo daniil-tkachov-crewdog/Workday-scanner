@@ -74,6 +74,13 @@ class Engine:
     settings: Settings = field(default_factory=Settings)
     control: Control = field(default_factory=Control)
     cb: Callbacks = field(default_factory=Callbacks)
+    web: object | None = None  # built-in browser client (GUI); when set, all traffic goes through it
+
+    def _site_client(self):
+        return self.web if self.web is not None else make_client(self.settings)
+
+    def _wd_client(self):
+        return self.web if self.web is not None else workday_client(self.settings)
 
     def _limiter(self) -> RateLimiter:
         def on_pause(key: str, seconds: float):
@@ -97,10 +104,10 @@ class Engine:
         if not todo:
             return
         limiter = self._limiter()
-        browser = BrowserFallback(self.settings) if self.settings.browser_fallback else None
+        browser = BrowserFallback(self.settings) if self.settings.browser_fallback and self.web is None else None
         sem = asyncio.Semaphore(max(1, self.settings.concurrency))
-        async with make_client(self.settings) as client, workday_client(self.settings) as wd_client:
-            self._wd_client = wd_client
+        async with self._site_client() as client, self._wd_client() as wd_client:
+            self._wd = wd_client
 
             async def worker(domain: str):
                 nonlocal done
@@ -127,9 +134,10 @@ class Engine:
             self.cb.log("Stopped.")
 
     async def _scan_one(self, client, limiter, browser, domain: str) -> None:
-        self.cb.log(f"{domain}: checking careers pages…")
+        self.cb.log(f"{domain}: checking careers pages" + (" in the browser…" if self.web is not None else "…"))
         res = await detect_html(client, limiter, domain, self.control.checkpoint)
-        sites, source, method, error = res.sites, res.source_url, "html", res.error
+        sites, source, error = res.sites, res.source_url, res.error
+        method = "browser" if self.web is not None else "html"
         if not sites and browser is not None and error != "DNS lookup failed":
             await self.control.checkpoint()
             urls = list(dict.fromkeys(res.reachable)) if res.reachable \
@@ -150,7 +158,7 @@ class Engine:
         await self.control.checkpoint()
         results = []
         for s in sites:  # one at a time: keeps Workday traffic low and regular
-            results.append(await verify_site(self._wd_client, limiter, s, retries=2))
+            results.append(await verify_site(self._wd, limiter, s, retries=2))
         primary = choose_primary(results)
         if primary is None:
             if any(r.error == BOT_CHALLENGE for r in results):
@@ -190,7 +198,7 @@ class Engine:
         report()
         limiter = self._limiter()
         sem = asyncio.Semaphore(max(1, self.settings.concurrency))
-        async with workday_client(self.settings) as client:
+        async with self._wd_client() as client:
 
             async def worker(domain: str, site: dict):
                 async with sem:

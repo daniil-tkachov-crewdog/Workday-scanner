@@ -30,3 +30,19 @@ class EngineThread(QThread):
             asyncio.run(self._job(self.engine))
         except Exception:
             self.failed.emit(traceback.format_exc(limit=5))
+
+
+class AsyncCall(QThread):
+    """Run one coroutine factory on a background thread; emits done(result) or failed(message)."""
+    done = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, make_coro: Callable[[], Awaitable[object]], parent=None):
+        super().__init__(parent)
+        self._make = make_coro
+
+    def run(self):
+        try:
+            self.done.emit(asyncio.run(self._make()))
+        except Exception as e:
+            self.failed.emit(str(e) or type(e).__name__)

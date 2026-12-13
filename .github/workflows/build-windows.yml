@@ -25,20 +25,13 @@ jobs:
         with: { python-version: "3.12" }
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
-      - name: Download Chromium (headless shell) for bundling
-        shell: pwsh
-        run: |
-          $env:PLAYWRIGHT_BROWSERS_PATH = "$PWD\build\ms-playwright"
-          python -m playwright install chromium --only-shell
       - name: PyInstaller
         run: pyinstaller packaging/workday_scanner.spec --noconfirm
-      - name: Bundle Chromium next to the exe
-        shell: pwsh
-        run: Copy-Item -Recurse build\ms-playwright dist\WorkdayScanner\ms-playwright
       - name: Smoke test frozen CLI-less startup imports
         shell: pwsh
         run: |
           if (!(Test-Path dist\WorkdayScanner\WorkdayScanner.exe)) { throw "exe missing" }
+          if (!(Get-ChildItem -Recurse dist\WorkdayScanner -Filter QtWebEngineProcess.exe)) { throw "built-in browser missing" }
       - name: Inno Setup installer
         shell: pwsh
         run: |

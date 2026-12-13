@@ -2,12 +2,22 @@
 
 Desktop app (Windows) that takes a list of company domains, finds which companies run their careers site on **Workday**, and pulls their job listings with full details. Script only: no AI, no login.
 
+## Built-in browser
+
+The app has a real browser built in (tab **3. Browser**, Chromium via Qt WebEngine). In the app, **all traffic goes through it**:
+
+- company careers pages are opened in *Site* tabs; the scanner reads the rendered page and every URL it requested;
+- Workday API calls are made with `fetch()` from a tab that has that Workday site open, so they carry the browser's normal cookies and identity;
+- double-clicking a company or job opens it in a *View* tab.
+
+You can watch it work and browse normally (address bar, back/forward/reload). Cookies persist between runs (`%APPDATA%\WorkdayScanner\browser`). If Workday shows its security check, the app switches to that tab and waits (up to 15 min) for you to complete it, then continues. The CLI has no window, so it still uses plain HTTP plus headless Chromium.
+
 ## What it does
 
 1. **Scan domains** (tab 1). Paste domains/URLs or import a CSV/TXT. For each domain, the scanner:
    - fetches `/careers`, `/jobs`, `/careers/jobs`, `careers.{domain}`, `jobs.{domain}`, then the homepage, following career/job links (max 2 hops);
    - searches the final URL, the redirect chain and the HTML for `https://{tenant}.{wdN}.myworkdayjobs.com/[locale/]{site}` (also `myworkdaysite.com` forms);
-   - if nothing is found, retries in headless Chromium (rendered DOM + every network request);
+   - in the app every page is rendered in the built-in browser (rendered DOM + every network request); the CLI fetches plain HTML and retries in headless Chromium;
    - verifies each site via `POST /wday/cxs/{tenant}/{site}/jobs`. It is valid if the response is 200 and has `total`. The site with the most jobs is marked **primary**.
 2. **Jobs** (tab 2). Tick companies and click *Pull jobs*. The app lists every job on the primary site, then fetches each job's details (description, location(s), time type, remote type, posted date, req ID). Re-pulls track changes: new jobs are added, missing jobs are marked **closed**, and details are fetched only for new jobs.
 
@@ -15,13 +25,13 @@ Results are stored in SQLite (`%APPDATA%\WorkdayScanner\workday_scanner.sqlite3`
 
 ## Install (Windows)
 
-Download `WorkdayScanner-Setup-x.y.z.exe` from the repo's **Actions** run (artifact) or **Releases** (when tagged `v*`) and run it. No admin rights are needed. Chromium is bundled.
+Download `WorkdayScanner-Setup-x.y.z.exe` from the repo's **Actions** run (artifact) or **Releases** (when tagged `v*`) and run it. No admin rights are needed. The built-in browser is bundled.
 
 ## Run from source
 
 ```bash
 pip install -r requirements-dev.txt
-python -m playwright install chromium --only-shell
+python -m playwright install chromium --only-shell   # CLI only
 python -m workday_scanner            # GUI
 python -m workday_scanner.cli scan samples/domains.txt
 python -m workday_scanner.cli pull --all
@@ -35,7 +45,7 @@ python -m pytest -q
 - **Requests/sec per company website**: default 2.
 - **Requests/sec per Workday data centre**: default 0.25. Workday limits per data centre (all tenants on `wd5` share one budget).
 - **Timeout**: 15 s per request.
-- **Browser fallback**: on/off.
+- **Browser fallback** (CLI only): headless Chromium when plain HTML finds nothing.
 
 ## Notes and limits
 

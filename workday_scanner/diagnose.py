@@ -15,12 +15,12 @@ TEST_SITES = [
 ]
 
 
-async def run_diagnose(settings: Settings | None = None) -> list[tuple[str, str]]:
+async def run_diagnose(settings: Settings | None = None, client=None) -> list[tuple[str, str]]:
     """Returns [(site label, 'OK (n jobs)' | 'BLOCKED (security check)' | 'ERROR: ...')]."""
     settings = settings or Settings()
     limiter = RateLimiter(settings.rate_per_host, settings.workday_rate, max_pauses=0)  # report, don't wait
     out = []
-    async with workday_client(settings) as client:
+    async with (client if client is not None else workday_client(settings)) as client:
         for s in TEST_SITES:
             r = await verify_site(client, limiter, s, retries=0)
             label = f"{s.tenant}.{s.wd}/{s.site}"

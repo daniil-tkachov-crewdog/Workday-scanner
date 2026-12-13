@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from PySide6.QtCore import QSettings, QSortFilterProxyModel, Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QStandardItem, QStandardItemModel
+from PySide6.QtCore import QSettings, QSortFilterProxyModel, Qt, QTimer
+from PySide6.QtGui import QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
@@ -18,7 +18,8 @@ from ..domains import load_file, parse_text
 from ..engine import Engine
 from ..settings import Settings, default_db_path
 from ..store import Store
-from .worker import EngineThread
+from .web import BrowserClient, BrowserWidget
+from .worker import AsyncCall, EngineThread
 
 SCAN_COLS = [("domain", "Domain"), ("found", "Found"), ("tenant", "Tenant"), ("wd", "wdN"), ("site", "Site"),
              ("primary", "Primary"), ("careers_url", "Careers URL"), ("api_url", "API URL"),
@@ -79,8 +80,9 @@ def save_settings(s: Settings) -> None:
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, s: Settings, parent=None):
+    def __init__(self, s: Settings, parent=None, web: BrowserClient | None = None):
         super().__init__(parent)
+        self.web = web
         self.setWindowTitle("Settings")
         f = QFormLayout(self)
         self.conc = QSpinBox(minimum=1, maximum=50, value=s.concurrency)
@@ -95,8 +97,11 @@ class SettingsDialog(QDialog):
         f.addRow("Requests/sec per company website", self.rate)
         f.addRow("Requests/sec per Workday data centre", self.wd_rate)
         f.addRow("Request timeout (s)", self.timeout)
-        f.addRow(self.browser)
-        test = QPushButton("Test Workday connection")
+        if web is None:
+            f.addRow(self.browser)
+        else:
+            self.browser.setVisible(False)  # everything already runs in the built-in browser
+        self.test_btn = test = QPushButton("Test Workday connection")
         test.clicked.connect(self._test_connection)
         f.addRow(test)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -105,19 +110,21 @@ class SettingsDialog(QDialog):
         f.addRow(bb)
 
     def _test_connection(self):
-        import asyncio
-
-        from PySide6.QtWidgets import QApplication
-
         from ..diagnose import run_diagnose, summary
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        try:
-            text = summary(asyncio.run(run_diagnose(self.result_settings())))
-        except Exception as e:
-            text = f"Test failed: {e}"
-        finally:
-            QApplication.restoreOverrideCursor()
-        QMessageBox.information(self, "Workday connection", text)
+        settings, web = self.result_settings(), self.web
+        call = AsyncCall(lambda: run_diagnose(settings, web), self)
+        self.test_btn.setEnabled(False)
+        self.test_btn.setText("Testing… (see the Browser tab)")
+
+        def finish(text):
+            self.test_btn.setEnabled(True)
+            self.test_btn.setText("Test Workday connection")
+            QMessageBox.information(self, "Workday connection", text)
+
+        call.done.connect(lambda res: finish(summary(res)))
+        call.failed.connect(lambda msg: finish(f"Test failed: {msg}"))
+        self._call = call
+        call.start()
 
     def result_settings(self) -> Settings:
         return Settings(concurrency=self.conc.value(), rate_per_host=self.rate.value(),
@@ -140,6 +147,11 @@ class MainWindow(QMainWindow):
         tabs = QTabWidget()
         tabs.addTab(self._build_scan_tab(), "1. Scan domains")
         tabs.addTab(self._build_jobs_tab(), "2. Jobs")
+        self.browser = BrowserWidget(self)
+        self.browser.set_timeout(self.settings.timeout)
+        self.web = BrowserClient(self.browser)
+        self.browser.attention.connect(self._browser_attention)
+        tabs.addTab(self.browser, "3. Browser")
         self.tabs = tabs
         self.setCentralWidget(tabs)
         settings_btn = QPushButton("Settings…")
@@ -289,7 +301,7 @@ class MainWindow(QMainWindow):
     def _open_scan_url(self, row, _col):
         url = self.scan_table.item(row, 6).text() if self.scan_table.item(row, 6) else ""
         if url:
-            QDesktopServices.openUrl(QUrl(url))
+            self._open_in_browser(url)
 
     def export_scan(self):
         path, _ = QFileDialog.getSaveFileName(self, "Export companies", f"workday_companies_{datetime.now():%Y%m%d}.csv", "CSV (*.csv)")
@@ -445,7 +457,7 @@ class MainWindow(QMainWindow):
     def _open_job(self, index):
         r = self._row_for(index)
         if r and r.get("url"):
-            QDesktopServices.openUrl(QUrl(r["url"]))
+            self._open_in_browser(r["url"])
 
     def _show_job(self, current, _prev):
         r = self._row_for(current)
@@ -481,7 +493,7 @@ class MainWindow(QMainWindow):
         settings = self.settings
 
         def make_engine(cb, control):
-            return Engine(self.store, settings, control, cb)
+            return Engine(self.store, settings, control, cb, web=self.web)
 
         t = EngineThread(make_engine, job, self)
         t.progress.connect(lambda d, n: (bar.setMaximum(max(n, 1)), bar.setValue(d), label.setText(f"{d} / {n}")))
@@ -491,6 +503,8 @@ class MainWindow(QMainWindow):
                                      QMessageBox.critical(self, "Error", tb.splitlines()[-1])))
         t.finished.connect(self._on_finished)
         self.thread = t
+        self.browser.reset_closed()
+        self.browser.set_timeout(settings.timeout)
         self._running_pull = pull
         bar.setValue(0)
         label.setText("Starting…")
@@ -545,8 +559,18 @@ class MainWindow(QMainWindow):
         box = self.pull_log if pull else self.scan_log
         box.appendPlainText(f"{datetime.now():%H:%M:%S}  {msg}")
 
+    def _open_in_browser(self, url: str):
+        self.browser.open_url(url)
+        self.tabs.setCurrentWidget(self.browser)
+
+    def _browser_attention(self, msg: str):
+        self.tabs.setCurrentWidget(self.browser)
+        self._log(msg, getattr(self, "_running_pull", False))
+        self.raise_()
+        self.activateWindow()
+
     def _open_settings(self):
-        dlg = SettingsDialog(self.settings, self)
+        dlg = SettingsDialog(self.settings, self, self.web)
         if dlg.exec():
             self.settings = dlg.result_settings()
             self.conc_spin.setValue(self.settings.concurrency)
@@ -555,8 +579,10 @@ class MainWindow(QMainWindow):
     def closeEvent(self, e):
         if self.thread and self.thread.isRunning():
             self.thread.control.stop()
+            self.browser.abort_all()
             self.thread.wait(5000)
         self.settings.concurrency = self.conc_spin.value()
         save_settings(self.settings)
+        self.browser.shutdown()
         self.store.close()
         super().closeEvent(e)

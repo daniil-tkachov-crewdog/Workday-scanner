@@ -57,6 +57,9 @@ def candidate_urls(domain: str) -> list[str]:
 
 
 async def fetch_page(client: httpx.AsyncClient, limiter: RateLimiter, url: str) -> Page:
+    if getattr(client, "is_browser", False):  # built-in browser: rendered DOM + every requested URL
+        await limiter.wait(url)
+        return await client.load_page(url)
     page = Page(url=url)
     try:
         await limiter.wait(url)
