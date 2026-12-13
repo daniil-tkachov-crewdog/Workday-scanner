@@ -19,6 +19,7 @@ def _setup_bundled_browser() -> None:
 
 def main() -> int:
     _setup_bundled_browser()
+    from PySide6 import QtWebEngineWidgets  # noqa: F401  (must be imported before QApplication exists)
     from PySide6.QtWidgets import QApplication
 
     from .gui.main_window import MainWindow
