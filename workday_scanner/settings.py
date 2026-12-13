@@ -7,6 +7,13 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import __version__
+
+# Identity used for Workday's public jobs API. Deliberately honest: we are a small desktop tool,
+# not a browser, and claiming to be Chrome from a non-browser HTTP stack looks like a bot.
+WORKDAY_USER_AGENT = f"WorkdayScanner/{__version__} (desktop job-site checker)"
+
+# Used only for fetching company careers pages, as the spec asks for a normal desktop browser UA.
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -16,7 +23,8 @@ USER_AGENT = (
 @dataclass
 class Settings:
     concurrency: int = 5          # domains (or companies, when pulling jobs) processed at once
-    rate_per_host: float = 2.0    # max requests per second to any single host
+    rate_per_host: float = 2.0    # max requests per second to any single company website host
+    workday_rate: float = 1.0     # max requests per second per Workday data centre (wd1, wd5, ...)
     timeout: float = 15.0         # seconds per HTTP request
     browser_fallback: bool = True
     browser_concurrency: int = 2

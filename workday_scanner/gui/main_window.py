@@ -63,6 +63,7 @@ def load_settings() -> Settings:
     return Settings(
         concurrency=int(q.value("concurrency", d.concurrency)),
         rate_per_host=float(q.value("rate_per_host", d.rate_per_host)),
+        workday_rate=float(q.value("workday_rate", d.workday_rate)),
         timeout=float(q.value("timeout", d.timeout)),
         browser_fallback=str(q.value("browser_fallback", d.browser_fallback)).lower() in ("true", "1"),
     )
@@ -72,6 +73,7 @@ def save_settings(s: Settings) -> None:
     q = QSettings("WorkdayScanner", "WorkdayScanner")
     q.setValue("concurrency", s.concurrency)
     q.setValue("rate_per_host", s.rate_per_host)
+    q.setValue("workday_rate", s.workday_rate)
     q.setValue("timeout", s.timeout)
     q.setValue("browser_fallback", s.browser_fallback)
 
@@ -83,20 +85,41 @@ class SettingsDialog(QDialog):
         f = QFormLayout(self)
         self.conc = QSpinBox(minimum=1, maximum=50, value=s.concurrency)
         self.rate = QDoubleSpinBox(minimum=0.1, maximum=20, singleStep=0.5, value=s.rate_per_host, decimals=1)
+        self.wd_rate = QDoubleSpinBox(minimum=0.1, maximum=5, singleStep=0.1, value=s.workday_rate, decimals=1)
         self.timeout = QSpinBox(minimum=5, maximum=120, value=int(s.timeout))
         self.browser = QCheckBox("Use headless browser when plain HTML finds nothing")
         self.browser.setChecked(s.browser_fallback)
         f.addRow("Concurrent domains/companies", self.conc)
-        f.addRow("Requests/sec per host (Workday: per data centre)", self.rate)
+        f.addRow("Requests/sec per company website", self.rate)
+        f.addRow("Requests/sec per Workday data centre", self.wd_rate)
         f.addRow("Request timeout (s)", self.timeout)
         f.addRow(self.browser)
+        test = QPushButton("Test Workday connection")
+        test.clicked.connect(self._test_connection)
+        f.addRow(test)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         f.addRow(bb)
 
+    def _test_connection(self):
+        import asyncio
+
+        from PySide6.QtWidgets import QApplication
+
+        from ..diagnose import run_diagnose, summary
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            text = summary(asyncio.run(run_diagnose(self.result_settings())))
+        except Exception as e:
+            text = f"Test failed: {e}"
+        finally:
+            QApplication.restoreOverrideCursor()
+        QMessageBox.information(self, "Workday connection", text)
+
     def result_settings(self) -> Settings:
         return Settings(concurrency=self.conc.value(), rate_per_host=self.rate.value(),
+                        workday_rate=self.wd_rate.value(),
                         timeout=float(self.timeout.value()), browser_fallback=self.browser.isChecked())
 
 
@@ -250,6 +273,8 @@ class MainWindow(QMainWindow):
                 item = NumItem("" if val is None else str(val)) if k == "total" else QTableWidgetItem("" if val is None else str(val))
                 if k == "found" and val == "yes":
                     item.setForeground(Qt.darkGreen)
+                elif k == "found" and val == "yes (unverified)":
+                    item.setForeground(Qt.darkYellow)
                 if k == "error" and val:
                     item.setToolTip(str(val))
                 t.setItem(i, j, item)

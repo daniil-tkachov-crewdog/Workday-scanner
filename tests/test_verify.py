@@ -88,9 +88,17 @@ async def test_bot_challenge_blocks_data_centre():
     lim = RateLimiter(0)
     async with httpx.AsyncClient() as c:
         r = await verify_site(c, lim, SITE, retries=3)
-        assert not r.ok and "bot protection" in r.error
+        assert not r.ok and "security check" in r.error
         # another tenant on the same data centre is not contacted any more
         with pytest.raises(HttpError):
             await request(c, lim, "POST", "https://beta.wd5.myworkdayjobs.com/wday/cxs/beta/X/jobs", json={})
     assert not other.called
     assert len(respx.calls) == 1  # no retries against a challenge
+
+
+def test_workday_rate_is_separate_from_site_rate():
+    lim = RateLimiter(2.0, 0.5)
+    assert lim.interval == 0.5 and lim.workday_interval == 2.0
+    from workday_scanner.http import limiter_key
+    assert limiter_key(API) == "workday:wd5" == limiter_key("https://other.wd5.myworkdaysite.com/x")
+    assert limiter_key("https://acme.com/careers") == "acme.com"

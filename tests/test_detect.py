@@ -90,3 +90,34 @@ async def test_engine_scan_end_to_end(tmp_path):
     progress.clear()
     await eng.scan(["acme.com"])
     assert progress == [(1, 1)]
+
+
+@respx.mock
+async def test_workday_calls_use_honest_identity_and_pages_use_browser_ua(tmp_path):
+    from workday_scanner.settings import WORKDAY_USER_AGENT
+    page = respx.get("https://acme.com/careers").mock(return_value=httpx.Response(200, html=f'<a href="{WD}">x</a>'))
+    api = respx.post("https://acme.wd5.myworkdayjobs.com/wday/cxs/acme/External/jobs").mock(
+        return_value=httpx.Response(200, json={"total": 1}))
+    not_found_everywhere()
+    st = Store(tmp_path / "t.db")
+    await Engine(st, Settings(browser_fallback=False, rate_per_host=0, workday_rate=0)).scan(["acme.com"])
+    wd_req = api.calls[0].request
+    assert wd_req.headers["user-agent"] == WORKDAY_USER_AGENT
+    assert "chrome" not in wd_req.headers["user-agent"].lower()
+    assert wd_req.headers["accept"] == "application/json"
+    assert "Chrome/" in page.calls[0].request.headers["user-agent"]
+
+
+@respx.mock
+async def test_security_check_marks_unverified_and_retryable(tmp_path):
+    respx.get("https://acme.com/careers").mock(return_value=httpx.Response(200, html=f'<a href="{WD}">x</a>'))
+    respx.post("https://acme.wd5.myworkdayjobs.com/wday/cxs/acme/External/jobs").mock(
+        return_value=httpx.Response(403, headers={"cf-mitigated": "challenge"}))
+    not_found_everywhere()
+    st = Store(tmp_path / "t.db")
+    eng = Engine(st, Settings(browser_fallback=False, rate_per_host=0, workday_rate=0))
+    await eng.scan(["acme.com"])
+    (row,) = st.scan_rows(["acme.com"])
+    assert row["found"] == "yes (unverified)" and row["tenant"] == "acme" and row["site"] == "External"
+    assert row["careers_url"] == WD and "security check" in row["error"]
+    assert eng.failed_domains() == ["acme.com"]

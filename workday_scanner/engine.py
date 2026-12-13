@@ -9,13 +9,14 @@ from typing import Callable
 
 from .browser import BrowserFallback, BrowserUnavailable
 from .detect import candidate_urls, detect_html
-from .http import RateLimiter, make_client
+from .http import BOT_CHALLENGE, RateLimiter, make_client, workday_client
 from .jobs import fetch_details, list_postings
 from .settings import Settings
 from .store import Store
 from .verify import choose_primary, verify_site
 
 DONE_STATUSES = ("found", "not_found")
+RETRY_STATUSES = ("error", "unverified")
 
 
 class Stopped(Exception):
@@ -84,10 +85,11 @@ class Engine:
         self.cb.progress(done, total)
         if not todo:
             return
-        limiter = RateLimiter(self.settings.rate_per_host)
+        limiter = RateLimiter(self.settings.rate_per_host, self.settings.workday_rate)
         browser = BrowserFallback(self.settings) if self.settings.browser_fallback else None
         sem = asyncio.Semaphore(max(1, self.settings.concurrency))
-        async with make_client(self.settings) as client:
+        async with make_client(self.settings) as client, workday_client(self.settings) as wd_client:
+            self._wd_client = wd_client
 
             async def worker(domain: str):
                 nonlocal done
@@ -135,10 +137,15 @@ class Engine:
             self.cb.log(f"{domain}: no Workday site found" + (f" ({error})" if error else ""))
             return
         await self.control.checkpoint()
-        results = await asyncio.gather(*(verify_site(client, limiter, s, retries=2) for s in sites))
-        results = list(results)
+        results = []
+        for s in sites:  # one at a time: keeps Workday traffic low and regular
+            results.append(await verify_site(self._wd_client, limiter, s, retries=2))
         primary = choose_primary(results)
         if primary is None:
+            if any(r.error == BOT_CHALLENGE for r in results):
+                self.store.save_scan(domain, "unverified", method, source, BOT_CHALLENGE, results, None)
+                self.cb.log(f"{domain}: Workday link found, but Workday's security check blocked verification")
+                return
             errs = "; ".join(f"{r.site.tenant}/{r.site.site}: {r.error}" for r in results)
             self.store.save_scan(domain, "error", method, source,
                                  f"Workday link found but API verification failed ({errs})"[:500], results, None)
@@ -149,7 +156,7 @@ class Engine:
         self.cb.log(f"{domain}: Workday {p.site.tenant}.{p.site.wd} / {p.site.site} — {p.total} jobs ({method})")
 
     def failed_domains(self) -> list[str]:
-        return [d for d, s in self.store.statuses().items() if s == "error"]
+        return [d for d, s in self.store.statuses().items() if s in RETRY_STATUSES]
 
     # ---------------- job pulling ----------------
     async def pull_jobs(self, domains: list[str], refetch_details: bool = False) -> None:
@@ -170,9 +177,9 @@ class Engine:
             self.cb.progress(sum(v[0] for v in work.values()), sum(v[1] for v in work.values()))
 
         report()
-        limiter = RateLimiter(self.settings.rate_per_host)
+        limiter = RateLimiter(self.settings.rate_per_host, self.settings.workday_rate)
         sem = asyncio.Semaphore(max(1, self.settings.concurrency))
-        async with make_client(self.settings) as client:
+        async with workday_client(self.settings) as client:
 
             async def worker(domain: str, site: dict):
                 async with sem:

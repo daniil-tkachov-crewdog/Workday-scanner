@@ -3,6 +3,7 @@
     python -m workday_scanner.cli scan samples/domains.txt [--recheck] [--no-browser]
     python -m workday_scanner.cli pull [--all | domain ...] [--refetch-details]
     python -m workday_scanner.cli export companies.csv [--jobs jobs.csv]
+    python -m workday_scanner.cli diagnose
 """
 
 from __future__ import annotations
@@ -22,7 +23,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="workday_scanner.cli")
     ap.add_argument("--db", default=str(default_db_path()))
     ap.add_argument("-c", "--concurrency", type=int, default=5)
-    ap.add_argument("--rate", type=float, default=2.0, help="requests/sec per host")
+    ap.add_argument("--rate", type=float, default=2.0, help="requests/sec per company website")
+    ap.add_argument("--workday-rate", type=float, default=1.0, help="requests/sec per Workday data centre")
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("scan")
     s.add_argument("input", help="TXT/CSV file, or '-' for stdin")
@@ -32,14 +34,18 @@ def main(argv=None) -> int:
     p.add_argument("domains", nargs="*")
     p.add_argument("--all", action="store_true")
     p.add_argument("--refetch-details", action="store_true")
+    sub.add_parser("diagnose", help="test access to Workday's jobs API")
     e = sub.add_parser("export")
     e.add_argument("companies_csv")
     e.add_argument("--jobs")
     e.add_argument("--include-closed", action="store_true")
     a = ap.parse_args(argv)
 
+    if a.cmd == "diagnose":
+        from .diagnose import main as diag
+        return diag()
     store = Store(a.db)
-    settings = Settings(concurrency=a.concurrency, rate_per_host=a.rate)
+    settings = Settings(concurrency=a.concurrency, rate_per_host=a.rate, workday_rate=a.workday_rate)
     cb = Callbacks(log=lambda m: print(m, flush=True))
     if a.cmd == "scan":
         settings.browser_fallback = not a.no_browser

@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from .settings import USER_AGENT, Settings
+from .settings import USER_AGENT, WORKDAY_USER_AGENT, Settings
 
 BROWSER_HEADERS = {
     "User-Agent": USER_AGENT,
@@ -19,7 +19,25 @@ BROWSER_HEADERS = {
 }
 
 
+WORKDAY_HEADERS = {
+    "User-Agent": WORKDAY_USER_AGENT,
+    "Accept": "application/json",
+    "Accept-Language": "en-US",
+}
+
+
+def workday_client(settings: Settings) -> httpx.AsyncClient:
+    """Client for Workday's CXS API: honest identity, JSON only, no browser pretence."""
+    return httpx.AsyncClient(
+        headers=WORKDAY_HEADERS,
+        follow_redirects=True,
+        timeout=httpx.Timeout(settings.timeout),
+        limits=httpx.Limits(max_connections=10, max_keepalive_connections=10),
+    )
+
+
 def make_client(settings: Settings) -> httpx.AsyncClient:
+    """Client for company careers pages."""
     return httpx.AsyncClient(
         headers=BROWSER_HEADERS,
         follow_redirects=True,
@@ -33,8 +51,7 @@ class HttpError(Exception):
     pass
 
 
-BOT_CHALLENGE = ("blocked by Workday's bot protection (Cloudflare challenge) for this data centre; "
-                 "stopped sending requests to it. Try again later or lower the request rate.")
+BOT_CHALLENGE = "Workday security check: couldn't verify. Use Retry failed later."
 
 
 def is_bot_challenge(resp: httpx.Response) -> bool:
@@ -56,8 +73,10 @@ class RateLimiter:
     """Spaces requests to the same key (host, or Workday data centre) at least 1/rate seconds apart,
     and honours cool-downs after a 429."""
 
-    def __init__(self, rate_per_host: float):
+    def __init__(self, rate_per_host: float, workday_rate: float | None = None):
         self.interval = 1.0 / rate_per_host if rate_per_host > 0 else 0.0
+        wr = rate_per_host if workday_rate is None else workday_rate
+        self.workday_interval = 1.0 / wr if wr > 0 else 0.0
         self._next: dict[str, float] = {}
         self._blocked: dict[str, str] = {}
         self._lock = asyncio.Lock()
@@ -73,10 +92,15 @@ class RateLimiter:
         key = limiter_key(url)
         if key in self._blocked:
             raise HttpError(self._blocked[key])
+        if key.startswith("workday:"):
+            # small jitter so requests don't arrive on a perfectly regular beat
+            step = self.workday_interval * (1 + random.random() * 0.3) if self.workday_interval else 0.0
+        else:
+            step = self.interval
         async with self._lock:
             now = time.monotonic()
             slot = max(now, self._next.get(key, 0.0))
-            self._next[key] = slot + self.interval
+            self._next[key] = slot + step
         delay = slot - now
         if delay > 0:
             await asyncio.sleep(delay)

@@ -13,7 +13,7 @@ from .verify import VerifyResult
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS domains (
     domain TEXT PRIMARY KEY,
-    status TEXT NOT NULL,            -- found | not_found | error
+    status TEXT NOT NULL,            -- found | unverified | not_found | error
     method TEXT DEFAULT '',          -- html | browser
     source_url TEXT DEFAULT '',
     error TEXT DEFAULT '',
@@ -123,7 +123,8 @@ class Store:
             info = ds.get(d)
             if info is None:
                 continue
-            base = {"domain": d, "found": "yes" if info["status"] == "found" else "no", "status": info["status"],
+            found = {"found": "yes", "unverified": "yes (unverified)"}.get(info["status"], "no")
+            base = {"domain": d, "found": found, "status": info["status"],
                     "method": info["method"] or "", "source_url": info["source_url"] or "",
                     "checked_at": info["checked_at"] or ""}
             site_rows = sites.get(d) or []
