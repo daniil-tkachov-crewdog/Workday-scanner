@@ -78,9 +78,17 @@ def test_facet_helpers():
     flat = dict(flatten_facets(FACETS))
     assert set(flat) == {"timeType", "jobFamilyGroup", "locationHierarchy1"}
     assert estimate_total(FACETS, 2000) == 2105
+    assert estimate_total(FACETS, 288) == 288  # under the cap Workday's own total is exact
     # full coverage everywhere; jobFamilyGroup has the smaller largest bucket (1500 < 2100, ties broken)
-    param, _ = choose_split_facet(FACETS, {})
+    param, _ = choose_split_facet(FACETS, {}, 2000)
     assert param in ("jobFamilyGroup", "locationHierarchy1")
+
+
+def test_multi_valued_facet_does_not_inflate_total():
+    facets = FACETS + [{"facetParameter": "locations", "values": [{"id": f"c{i}", "count": 5000} for i in range(15)]}]
+    assert estimate_total(facets, 2000) == 2105
+    param, _ = choose_split_facet(facets, {}, 2105)
+    assert param != "locations"
     assert choose_split_facet(FACETS, {"jobFamilyGroup": ["eng"], "locationHierarchy1": ["x"], "timeType": ["y"]}) is None
 
 

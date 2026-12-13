@@ -69,20 +69,30 @@ def flatten_facets(facets: list) -> list[tuple[str, list[dict]]]:
     return out
 
 
-def choose_split_facet(facets, applied: dict) -> tuple[str, list[dict]] | None:
-    """Facet to partition an over-cap result by: prefer full coverage, then the smallest largest bucket."""
+def _facet_sum(values: list[dict]) -> int:
+    return sum(v.get("count", 0) for v in values)
+
+
+def choose_split_facet(facets, applied: dict, total: int = 0) -> tuple[str, list[dict]] | None:
+    """Facet to partition an over-cap result by. Facets whose counts add up to less than the total miss
+    jobs; facets that add up to much more count a job once per value (e.g. every city it is in), so
+    splitting by them fetches the same jobs many times. Prefer the full-coverage facet with the
+    smallest sum, then the smallest largest bucket."""
     options = [(p, v) for p, v in flatten_facets(facets) if p not in applied and len(v) > 1]
     if not options:
         return None
-    return max(options, key=lambda o: (sum(x.get("count", 0) for x in o[1]),
-                                       -max(x.get("count", 0) for x in o[1])))
+    full = [o for o in options if _facet_sum(o[1]) >= total]
+    if full:
+        return min(full, key=lambda o: (_facet_sum(o[1]), max(x.get("count", 0) for x in o[1])))
+    return max(options, key=lambda o: (_facet_sum(o[1]), -max(x.get("count", 0) for x in o[1])))
 
 
 def estimate_total(facets, reported: int) -> int:
-    best = reported
-    for _, vals in flatten_facets(facets):
-        best = max(best, sum(v.get("count", 0) for v in vals))
-    return best
+    """Workday reports at most 2000. The smallest facet sum that is still >= the reported total is the
+    best estimate: larger sums double-count jobs listed under several values of a facet."""
+    sums = [_facet_sum(vals) for _, vals in flatten_facets(facets)]
+    full = [x for x in sums if x >= reported]
+    return min(full) if full and reported >= WORKDAY_CAP else reported
 
 
 class _ListError(Exception):
@@ -128,7 +138,7 @@ async def list_postings(
         first = first or await fetch(applied, 0)
         total = int(first.get("total") or 0)
         if total >= WORKDAY_CAP:
-            split = choose_split_facet(first.get("facets"), applied) if depth < 3 else None
+            split = choose_split_facet(first.get("facets"), applied, total) if depth < 3 else None
             if split:
                 param, values = split
                 for v in values:
