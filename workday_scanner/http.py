@@ -1,0 +1,141 @@
+"""HTTP client factory, per-host rate limiting and retry with backoff."""
+
+from __future__ import annotations
+
+import asyncio
+import random
+import re
+import time
+from urllib.parse import urlsplit
+
+import httpx
+
+from .settings import USER_AGENT, Settings
+
+BROWSER_HEADERS = {
+    "User-Agent": USER_AGENT,
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+
+
+def make_client(settings: Settings) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        headers=BROWSER_HEADERS,
+        follow_redirects=True,
+        timeout=httpx.Timeout(settings.timeout),
+        max_redirects=10,
+        limits=httpx.Limits(max_connections=50, max_keepalive_connections=20),
+    )
+
+
+class HttpError(Exception):
+    pass
+
+
+BOT_CHALLENGE = ("blocked by Workday's bot protection (Cloudflare challenge) for this data centre; "
+                 "stopped sending requests to it. Try again later or lower the request rate.")
+
+
+def is_bot_challenge(resp: httpx.Response) -> bool:
+    return resp.status_code in (403, 429, 503) and resp.headers.get("cf-mitigated", "").lower() == "challenge"
+
+
+_WD_HOST = re.compile(r"(?:^|\.)(wd\d+)\.(?:myworkdayjobs|myworkdaysite)\.com$")
+
+
+def limiter_key(url: str) -> str:
+    """Workday throttles per data centre (all tenants on wd5 share one budget), so Workday hosts
+    are keyed by wdN; every other host is keyed by its hostname."""
+    host = (urlsplit(url).hostname or "").lower()
+    m = _WD_HOST.search(host)
+    return f"workday:{m.group(1)}" if m else host
+
+
+class RateLimiter:
+    """Spaces requests to the same key (host, or Workday data centre) at least 1/rate seconds apart,
+    and honours cool-downs after a 429."""
+
+    def __init__(self, rate_per_host: float):
+        self.interval = 1.0 / rate_per_host if rate_per_host > 0 else 0.0
+        self._next: dict[str, float] = {}
+        self._blocked: dict[str, str] = {}
+        self._lock = asyncio.Lock()
+
+    def block(self, url: str, reason: str) -> None:
+        """Stop all further requests to this key for the rest of the run."""
+        self._blocked[limiter_key(url)] = reason
+
+    def blocked_reason(self, url: str) -> str | None:
+        return self._blocked.get(limiter_key(url))
+
+    async def wait(self, url: str) -> None:
+        key = limiter_key(url)
+        if key in self._blocked:
+            raise HttpError(self._blocked[key])
+        async with self._lock:
+            now = time.monotonic()
+            slot = max(now, self._next.get(key, 0.0))
+            self._next[key] = slot + self.interval
+        delay = slot - now
+        if delay > 0:
+            await asyncio.sleep(delay)
+
+    def penalize(self, url: str, seconds: float) -> None:
+        key = limiter_key(url)
+        until = time.monotonic() + seconds
+        self._next[key] = max(self._next.get(key, 0.0), until)
+
+
+
+
+async def request(
+    client: httpx.AsyncClient,
+    limiter: RateLimiter,
+    method: str,
+    url: str,
+    *,
+    retries: int = 0,
+    **kwargs,
+) -> httpx.Response:
+    """Rate-limited request. Retries 429/5xx and transport errors with exponential backoff."""
+    attempt = 0
+    while True:
+        await limiter.wait(url)
+        try:
+            resp = await client.request(method, url, **kwargs)
+        except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as e:
+            if attempt >= retries:
+                raise HttpError(describe_exception(e)) from e
+        else:
+            if is_bot_challenge(resp):
+                # Not a rate limit: retrying only makes it worse. Back off from this data centre for the run.
+                limiter.block(url, BOT_CHALLENGE)
+                raise HttpError(BOT_CHALLENGE)
+            if resp.status_code != 429 and resp.status_code < 500 or attempt >= retries:
+                return resp
+            if resp.status_code == 429:
+                # Throttled: cool the whole key down (every request to this data centre waits).
+                retry_after = resp.headers.get("Retry-After", "")
+                cool = int(retry_after) if retry_after.isdigit() else min(300, 20 * 2 ** attempt)
+                limiter.penalize(url, cool)
+                attempt += 1
+                continue  # limiter.wait() sleeps out the cool-down
+        attempt += 1
+        await asyncio.sleep(min(30.0, (2 ** attempt) * 0.5 + random.random() * 0.5))
+
+
+def describe_exception(e: BaseException) -> str:
+    if isinstance(e, httpx.TimeoutException):
+        return "timeout"
+    if isinstance(e, httpx.ConnectError):
+        msg = str(e).lower()
+        if "name" in msg and ("resolve" in msg or "known" in msg) or "getaddrinfo" in msg:
+            return "DNS lookup failed"
+        if "ssl" in msg or "certificate" in msg:
+            return "TLS/SSL error"
+        return "connection failed"
+    if isinstance(e, httpx.TooManyRedirects):
+        return "too many redirects"
+    text = str(e).strip() or type(e).__name__
+    return text[:200]

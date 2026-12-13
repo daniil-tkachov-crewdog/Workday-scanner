@@ -1,0 +1,22 @@
+[project]
+name = "workday-scanner"
+version = "0.1.0"
+description = "Find which companies use Workday for careers and pull their job listings."
+requires-python = ">=3.11"
+dependencies = ["PySide6-Essentials>=6.7", "httpx>=0.27", "playwright>=1.45"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "respx>=0.21", "pyinstaller>=6.6"]
+
+[project.scripts]
+workday-scanner-cli = "workday_scanner.cli:main"
+
+[project.gui-scripts]
+workday-scanner = "workday_scanner.__main__:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["workday_scanner*"]

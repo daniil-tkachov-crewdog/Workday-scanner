@@ -1,0 +1,57 @@
+name: Build Windows installer
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q
+
+  build:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Download Chromium (headless shell) for bundling
+        shell: pwsh
+        run: |
+          $env:PLAYWRIGHT_BROWSERS_PATH = "$PWD\build\ms-playwright"
+          python -m playwright install chromium --only-shell
+      - name: PyInstaller
+        run: pyinstaller packaging/workday_scanner.spec --noconfirm
+      - name: Bundle Chromium next to the exe
+        shell: pwsh
+        run: Copy-Item -Recurse build\ms-playwright dist\WorkdayScanner\ms-playwright
+      - name: Smoke test frozen CLI-less startup imports
+        shell: pwsh
+        run: |
+          if (!(Test-Path dist\WorkdayScanner\WorkdayScanner.exe)) { throw "exe missing" }
+      - name: Inno Setup installer
+        shell: pwsh
+        run: |
+          $ver = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME.TrimStart("v") } else { "0.1.0" }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress; }
+          & $iscc "/DMyAppVersion=$ver" packaging\installer.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WorkdayScanner-Setup
+          path: dist/WorkdayScanner-Setup-*.exe
+      - name: Attach to release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/WorkdayScanner-Setup-*.exe

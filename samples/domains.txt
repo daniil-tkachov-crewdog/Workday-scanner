@@ -1,0 +1,20 @@
+# Sample list for a manual run. Lines starting with # are ignored.
+nvidia.com
+https://www.salesforce.com/
+adobe.com
+walmart.com
+mastercard.com
+intel.com
+target.com
+paypal.com
+hp.com
+boeing.com
+chevron.com
+3m.com
+workday.com
+dell.com
+# not Workday / bad inputs
+github.com
+example.com
+this-domain-does-not-exist-zz9.com
+not a domain
