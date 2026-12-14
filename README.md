@@ -1,6 +1,6 @@
 # Workday Scanner
 
-Desktop app (Windows) that takes a list of company domains, finds which companies run their careers site on **Workday**, and pulls their job listings with full details. Script only: no AI, no login.
+Desktop app (Windows) that takes a list of company domains, finds which companies run their careers site on **Workday**, and pulls their job listings. Script only: no AI, no login.
 
 ## Built-in browser
 
@@ -19,7 +19,7 @@ You can watch it work and browse normally (address bar, back/forward/reload). Co
    - searches the final URL, the redirect chain and the HTML for `https://{tenant}.{wdN}.myworkdayjobs.com/[locale/]{site}` (also `myworkdaysite.com` forms);
    - in the app every page is rendered in the built-in browser (rendered DOM + every network request); the CLI fetches plain HTML and retries in headless Chromium;
    - verifies each site via `POST /wday/cxs/{tenant}/{site}/jobs`. It is valid if the response is 200 and has `total`. The site with the most jobs is marked **primary**.
-2. **Jobs** (tab 2). Tick companies and click *Pull jobs*. The app lists every job on the primary site, then fetches each job's details (description, location(s), time type, remote type, posted date, req ID). Re-pulls track changes: new jobs are added, missing jobs are marked **closed**, and details are fetched only for new jobs.
+2. **Jobs** (tab 2). Tick companies and click *Pull jobs*. The app lists every job on the primary site and saves what the listing shows: title, location, posted date, req ID and link. It does not open each job (double-click a job to see the full posting). Re-pulls track changes: new jobs are added, missing jobs are marked **closed**.
 
 Results are stored in SQLite (`%APPDATA%\WorkdayScanner\workday_scanner.sqlite3`). Re-runs skip domains already checked unless **Re-check** is ticked. Both tables export to CSV (UTF-8, opens in Excel).
 
@@ -51,5 +51,5 @@ python -m pytest -q
 
 - Workday's listing API reports at most 2000 jobs and wraps around past offset 2000. For larger sites the listing is split by facets (job category, location, …) and merged, so all jobs are pulled.
 - Some companies (e.g. Walmart, HP) put a custom careers front-end in front of Workday and link to Workday only from individual job pages. These are reported as "not found".
-- **Workday security check.** Workday sits behind Cloudflare, which shows a "security check" to clients that send many requests quickly (seen at ~1 request/s). The app therefore talks to Workday slowly by default: **1 request every 4 s per data centre** (Settings → *Requests/sec per Workday data centre*). Scans stay quick (one request per company); full job pulls take ~35 min per 500 jobs and run unattended. If a check still appears, the app stops contacting that data centre for 15 minutes, then continues where it left off at half speed (up to 3 times per run). It never tries to get around the check. *Settings → Test Workday connection* (or `python -m workday_scanner.cli diagnose`) shows whether your network is currently being challenged.
+- **Workday security check.** Workday sits behind Cloudflare, which shows a "security check" to clients that send many requests quickly (seen at ~1 request/s). The app therefore talks to Workday slowly by default: **1 request every 4 s per data centre** (Settings → *Requests/sec per Workday data centre*). Scans stay quick (one request per company); job pulls take ~2 min per 500 jobs (20 jobs per request) and run unattended. If a check still appears, the app stops contacting that data centre for 15 minutes, then continues where it left off at half speed (up to 3 times per run). It never tries to get around the check. *Settings → Test Workday connection* (or `python -m workday_scanner.cli diagnose`) shows whether your network is currently being challenged.
 - Building the Windows installer needs Windows. The GitHub Actions workflow `.github/workflows/build-windows.yml` runs the tests, PyInstaller and Inno Setup on every push.

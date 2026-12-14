@@ -1,7 +1,7 @@
 """Headless command line, mainly for scripted runs and manual checks.
 
     python -m workday_scanner.cli scan samples/domains.txt [--recheck] [--no-browser]
-    python -m workday_scanner.cli pull [--all | domain ...] [--refetch-details]
+    python -m workday_scanner.cli pull [--all | domain ...]
     python -m workday_scanner.cli export companies.csv [--jobs jobs.csv]
     python -m workday_scanner.cli diagnose
 """
@@ -33,7 +33,6 @@ def main(argv=None) -> int:
     p = sub.add_parser("pull")
     p.add_argument("domains", nargs="*")
     p.add_argument("--all", action="store_true")
-    p.add_argument("--refetch-details", action="store_true")
     sub.add_parser("diagnose", help="test access to Workday's jobs API")
     e = sub.add_parser("export")
     e.add_argument("companies_csv")
@@ -56,7 +55,7 @@ def main(argv=None) -> int:
                   f"{'' if r['total'] is None else r['total']:<6} {r['primary']:<4} {r['method']:<8} {r['error'][:60]}")
     elif a.cmd == "pull":
         domains = store.found_domains() if a.all else a.domains
-        asyncio.run(Engine(store, settings, cb=cb).pull_jobs(domains, a.refetch_details))
+        asyncio.run(Engine(store, settings, cb=cb).pull_jobs(domains))
     elif a.cmd == "export":
         n = export.export_companies(a.companies_csv, store.scan_rows())
         print(f"{n} company rows -> {a.companies_csv}")

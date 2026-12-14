@@ -12,7 +12,7 @@ from typing import Callable
 from .browser import BrowserFallback, BrowserUnavailable
 from .detect import candidate_urls, detect_html
 from .http import BOT_CHALLENGE, RateLimiter, make_client, workday_client
-from .jobs import fetch_details, list_postings
+from .jobs import list_postings
 from .settings import Settings
 from .store import Store
 from .verify import choose_primary, verify_site
@@ -178,7 +178,7 @@ class Engine:
         return [d for d, s in self.store.statuses().items() if s in RETRY_STATUSES]
 
     # ---------------- job pulling ----------------
-    async def pull_jobs(self, domains: list[str], refetch_details: bool = False) -> None:
+    async def pull_jobs(self, domains: list[str]) -> None:
         targets = []
         for d in domains:
             site = self.store.primary_site(d)
@@ -203,7 +203,7 @@ class Engine:
             async def worker(domain: str, site: dict):
                 async with sem:
                     try:
-                        await self._pull_one(client, limiter, domain, site, work[domain], report, refetch_details)
+                        await self._pull_one(client, limiter, domain, site, work[domain], report)
                     except Stopped:
                         return
                     except Exception as e:
@@ -217,38 +217,19 @@ class Engine:
         if self.control.stopped:
             self.cb.log("Stopped.")
 
-    async def _pull_one(self, client, limiter, domain, site, w, report, refetch_details):
+    async def _pull_one(self, client, limiter, domain, site, w, report):
+        """Save what the job listing shows (title, location, posted, req ID, link). No per-job detail requests."""
         retries = self.settings.max_retries
         self.cb.log(f"{domain}: listing jobs on {site['tenant']}/{site['site']}…")
 
         def on_page(n, total):
-            w[1] = max(total, n) // 20 + 1 + max(total, n)
+            w[1] = max(total, n) // 20 + 1
             w[0] = n // 20
             report()
 
         listing = await list_postings(client, limiter, site["api_url"], retries, self.control.checkpoint, on_page)
-        paths = self.store.upsert_listing(site["id"], listing.postings, listing.complete, refetch_details)
-        pages = len(listing.postings) // 20 + 1
-        w[0], w[1] = pages, pages + len(paths)
-        report()
+        self.store.upsert_listing(site["id"], listing.postings, listing.complete)
         if listing.error:
             self.cb.log(f"{domain}: listing incomplete ({listing.error}); closed jobs not updated.")
-        self.cb.log(f"{domain}: {len(listing.postings)} open jobs, fetching details for {len(paths)}…")
-        errors = 0
-        first_err = ""
-
-        def on_done(path, detail, err):
-            nonlocal errors, first_err
-            self.store.save_detail(site["id"], path, detail, err)
-            if detail is None:
-                errors += 1
-                first_err = first_err or err
-            w[0] += 1
-            report()
-
-        await fetch_details(client, limiter, site["api_url"], site["careers_url"], paths, retries,
-                            self.control.checkpoint, on_done)
-        msg = listing.error or (f"{errors} detail request(s) failed, will retry on next pull: {first_err}"
-                                if errors else "")
-        self.store.set_pull_result(site["id"], msg)
-        self.cb.log(f"{domain}: done ({len(listing.postings)} jobs" + (f", {msg}" if msg else "") + ")")
+        self.store.set_pull_result(site["id"], listing.error)
+        self.cb.log(f"{domain}: done ({len(listing.postings)} jobs)")

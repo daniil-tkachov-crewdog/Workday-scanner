@@ -320,10 +320,9 @@ class MainWindow(QMainWindow):
         self.pull_all_btn.clicked.connect(lambda: self.start_pull(self.store.found_domains()))
         self.stop_pull_btn = QPushButton("Stop")
         self.stop_pull_btn.clicked.connect(self.stop)
-        self.refetch = QCheckBox("Re-fetch details of known jobs")
         self.export_jobs_btn = QPushButton("Export CSV…")
         self.export_jobs_btn.clicked.connect(self.export_jobs)
-        for x in (self.pull_checked_btn, self.pull_all_btn, self.stop_pull_btn, self.refetch):
+        for x in (self.pull_checked_btn, self.pull_all_btn, self.stop_pull_btn):
             row.addWidget(x)
         row.addStretch()
         row.addWidget(self.export_jobs_btn)
@@ -466,7 +465,7 @@ class MainWindow(QMainWindow):
             return
         meta = " · ".join(x for x in (r.get("location"), r.get("time_type"), r.get("remote_type"),
                                       r.get("start_date"), r.get("req_id")) if x)
-        body = r.get("description_html") or "<i>Details not fetched yet.</i>"
+        body = r.get("description_html") or "<i>Double-click the job to open the full posting.</i>"
         self.job_desc.setHtml(f"<h3>{r.get('title','')}</h3><p><b>{r.get('domain','')}</b> · {meta}</p>"
                               f"<p><a href='{r.get('url','')}'>{r.get('url','')}</a></p>{body}")
 
@@ -474,9 +473,8 @@ class MainWindow(QMainWindow):
         if not domains:
             QMessageBox.information(self, "Pull jobs", "No companies selected. Tick companies on the left, or scan first.")
             return
-        refetch = self.refetch.isChecked()
         self._log(f"Pulling jobs for {len(domains)} companies…", pull=True)
-        self._run(lambda e: e.pull_jobs(domains, refetch), self.pull_progress, self.pull_label, pull=True)
+        self._run(lambda e: e.pull_jobs(domains), self.pull_progress, self.pull_label, pull=True)
 
     def export_jobs(self):
         path, _ = QFileDialog.getSaveFileName(self, "Export jobs", f"workday_jobs_{datetime.now():%Y%m%d}.csv", "CSV (*.csv)")
