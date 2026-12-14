@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from PySide6.QtCore import QSettings, QSortFilterProxyModel, Qt, QTimer
-from PySide6.QtGui import QStandardItem, QStandardItemModel
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSettings, Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
@@ -29,25 +28,61 @@ JOB_COLS = [("domain", "Company"), ("title", "Title"), ("location", "Location"),
             ("first_seen", "First seen"), ("last_seen", "Last seen"), ("status", "Status")]
 
 
-class JobFilterProxy(QSortFilterProxyModel):
-    """Filters by company (column 0, exact) and free text (any column, case-insensitive)."""
+class JobsModel(QAbstractTableModel):
+    """Read-only job table. Filtering (company + free text) and sorting are done in Python on the row
+    list, so tens of thousands of jobs load and sort in a fraction of a second."""
 
     def __init__(self):
         super().__init__()
+        self.all_rows: list[dict] = []
+        self.rows: list[dict] = []   # visible rows, filtered and sorted
         self.company = ""
         self.text = ""
+        self.sort_col, self.sort_order = -1, Qt.AscendingOrder
+
+    def set_rows(self, rows: list[dict]):
+        self.all_rows = rows
+        self._rebuild()
 
     def set_filters(self, company: str, text: str):
         self.company, self.text = company, text.strip().lower()
-        self.invalidateFilter() if hasattr(self, "invalidateFilter") else self.invalidate()
+        self._rebuild()
 
-    def filterAcceptsRow(self, row, parent):
-        m = self.sourceModel()
-        if self.company and m.index(row, 0, parent).data() != self.company:
-            return False
-        if not self.text:
-            return True
-        return any(self.text in (m.index(row, c, parent).data() or "").lower() for c in range(m.columnCount()))
+    def sort(self, column, order=Qt.AscendingOrder):
+        self.sort_col, self.sort_order = column, order
+        self._rebuild()
+
+    def _rebuild(self):
+        rows = self.all_rows
+        if self.company:
+            rows = [r for r in rows if r.get("domain") == self.company]
+        if self.text:
+            t = self.text
+            rows = [r for r in rows if any(t in str(r.get(k) or "").lower() for k, _ in JOB_COLS)]
+        if 0 <= self.sort_col < len(JOB_COLS):
+            k = JOB_COLS[self.sort_col][0]
+            rows = sorted(rows, key=lambda r: str(r.get(k) or "").lower(),
+                          reverse=self.sort_order == Qt.DescendingOrder)
+        self.beginResetModel()
+        self.rows = rows
+        self.endResetModel()
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.rows)
+
+    def columnCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(JOB_COLS)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if role == Qt.DisplayRole:
+            v = self.rows[index.row()].get(JOB_COLS[index.column()][0])
+            return "" if v is None else str(v)
+        return None
+
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
+        if role == Qt.DisplayRole and orientation == Qt.Horizontal:
+            return JOB_COLS[section][1]
+        return None
 
 
 class NumItem(QTableWidgetItem):
@@ -367,12 +402,9 @@ class MainWindow(QMainWindow):
         frow.addWidget(self.job_count)
         rv.addLayout(frow)
         vsplit = QSplitter(Qt.Vertical)
-        self.job_model = QStandardItemModel(0, len(JOB_COLS))
-        self.job_model.setHorizontalHeaderLabels([h for _, h in JOB_COLS])
-        self.job_proxy = JobFilterProxy()
-        self.job_proxy.setSourceModel(self.job_model)
+        self.job_model = JobsModel()
         self.job_view = QTableView()
-        self.job_view.setModel(self.job_proxy)
+        self.job_view.setModel(self.job_model)
         self.job_view.setSortingEnabled(True)
         self.job_view.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.job_view.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -426,15 +458,7 @@ class MainWindow(QMainWindow):
     def refresh_jobs(self):
         rows = self.store.job_rows(self.show_closed.isChecked())
         self._job_rows = rows
-        m = self.job_model
-        m.removeRows(0, m.rowCount())
-        m.setRowCount(len(rows))
-        for i, r in enumerate(rows):
-            for j, (k, _) in enumerate(JOB_COLS):
-                item = QStandardItem("" if r.get(k) is None else str(r.get(k)))
-                if j == 0:
-                    item.setData(i, Qt.UserRole)
-                m.setItem(i, j, item)
+        self.job_model.set_rows(rows)
         if rows and self.job_view.columnWidth(1) < 150:
             self.job_view.resizeColumnsToContents()
             for c in range(len(JOB_COLS)):
@@ -443,15 +467,14 @@ class MainWindow(QMainWindow):
 
     def _apply_job_filter(self):
         cur = self.company_list.currentItem()
-        self.job_proxy.set_filters(cur.data(Qt.UserRole) if cur else "", self.job_search.text())
-        self.job_count.setText(f"{self.job_proxy.rowCount()} jobs")
+        self.job_model.set_filters(cur.data(Qt.UserRole) if cur else "", self.job_search.text())
+        self.job_count.setText(f"{self.job_model.rowCount()} jobs")
 
     def _row_for(self, proxy_index):
         if not proxy_index.isValid():
             return None
-        src = self.job_proxy.mapToSource(proxy_index)
-        i = self.job_model.item(src.row(), 0).data(Qt.UserRole)
-        return self._job_rows[i] if i is not None and i < len(self._job_rows) else None
+        i = proxy_index.row()
+        return self.job_model.rows[i] if 0 <= i < len(self.job_model.rows) else None
 
     def _open_job(self, index):
         r = self._row_for(index)
